@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>seekbarPlayer — my space</title>
+<style>
+  :root { --bg:#0e0f12; --panel:#17191e; --line:#2a2d35; --text:#e8e9ec; --muted:#8b8f99; --accent:#ffb347; --wave:#5fb3ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:12px; display:grid; gap:10px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  label.pick { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 12px; cursor:pointer; }
+  label.pick input { display:none; }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 14px; font:inherit; }
+  .stage { position:relative; background:#000; border-radius:8px; overflow:hidden; min-height:60px; }
+  video, audio { width:100%; display:block; max-height:55vh; background:#000; }
+  #subtitle { position:absolute; left:0; right:0; bottom:8px; text-align:center; pointer-events:none; }
+  #subtitle span { background:rgba(0,0,0,.75); padding:2px 8px; border-radius:4px; white-space:pre-line; }
+  canvas { width:100%; display:block; border-radius:8px; background:var(--panel); touch-action:none; }
+  #seekbar { height:72px; }
+  #spectrum { height:120px; }
+  .muted { color:var(--muted); font-size:13px; }
+  #time { font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row">
+    <label class="pick">Open video / audio<input id="mediaInput" type="file" accept="video/*,audio/*"></label>
+    <label class="pick">Open subtitles (.srt)<input id="srtInput" type="file" accept=".srt,text/plain"></label>
+    <span id="status" class="muted">Pick a file. Everything runs on this device.</span>
+  </div>
+  <div class="stage" id="stage"><div id="subtitle"></div></div>
+  <canvas id="seekbar" aria-label="Loudness graph — touch or drag to seek"></canvas>
+  <canvas id="spectrum" aria-label="Spectrogram"></canvas>
+  <div class="row">
+    <button id="back">−5 s</button>
+    <button id="play">Play / Pause</button>
+    <button id="forward">+5 s</button>
+    <span id="time" class="muted">0:00 / 0:00</span>
+  </div>
+  <p class="muted">The graph on top is the loudness of the sound (dB), drawn on the seek bar: touch or drag it to seek.
+  Below it is the spectrogram: frequency upwards, time to the right, brightness is amplitude.
+  For speech subtitles, run <code>audioPipeline.py</code> on the file and open its <code>subtitles.srt</code> here.</p>
+</main>
+
+<script>
+/* ===== core: pure functions (tested by tests/seekbarCore.test.js) ===== */
+function loudnessDb(samples, sampleRate, windowSeconds = 0.05, floorDb = -90) {
+  const windowSize = Math.max(1, Math.round(sampleRate * windowSeconds));
+  const count = Math.ceil(samples.length / windowSize);
+  const out = new Float32Array(count);
+  for (let w = 0; w < count; w++) {
+    let sum = 0;
+    const start = w * windowSize;
+    for (let i = 0; i < windowSize; i++) { const v = samples[start + i] || 0; sum += v * v; }
+    const rms = Math.sqrt(sum / windowSize);
+    out[w] = Math.max(floorDb, rms > 0 ? 20 * Math.log10(rms) : floorDb);
+  }
+  return out;
+}
+
+function fftMagnitude(real) {            // radix-2, length must be a power of two
+  const n = real.length, re = Float64Array.from(real), im = new Float64Array(n);
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; }
+  }
+  for (let size = 2; size <= n; size <<= 1) {
+    const angle = -2 * Math.PI / size;
+    for (let start = 0; start < n; start += size) {
+      for (let k = 0; k < size / 2; k++) {
+        const c = Math.cos(angle * k), s = Math.sin(angle * k);
+        const a = start + k, b = a + size / 2;
+        const tr = re[b] * c - im[b] * s, ti = re[b] * s + im[b] * c;
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+      }
+    }
+  }
+  const mag = new Float32Array(n / 2 + 1);
+  for (let k = 0; k <= n / 2; k++) mag[k] = Math.hypot(re[k], im[k]);
+  return mag;
+}
+
+function spectrogramColumns(samples, columns, windowSize = 1024) {
+  const hop = Math.max(1, Math.floor((samples.length - windowSize) / Math.max(1, columns - 1)));
+  const taper = new Float64Array(windowSize).map((_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (windowSize - 1)));
+  const result = [];
+  for (let c = 0; c < columns; c++) {
+    const start = c * hop, frame = new Float64Array(windowSize);
+    for (let i = 0; i < windowSize; i++) frame[i] = (samples[start + i] || 0) * taper[i];
+    const mag = fftMagnitude(frame);
+    result.push(mag.map(m => 20 * Math.log10(m + 1e-10)));
+  }
+  return result;
+}
+
+function parseSrtTime(text) {
+  const m = text.trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+  return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4]) / 1000 : 0;
+}
+
+function parseSrt(text) {
+  return text.replace(/\r/g, "").split(/\n\s*\n/).map(block => {
+    const lines = block.trim().split("\n");
+    const timeLine = lines.findIndex(l => l.includes("-->"));
+    if (timeLine < 0) return null;
+    const [a, b] = lines[timeLine].split("-->");
+    return { start: parseSrtTime(a), end: parseSrtTime(b), text: lines.slice(timeLine + 1).join("\n") };
+  }).filter(Boolean);
+}
+
+function activeCues(cues, t) { return cues.filter(c => t >= c.start && t <= c.end).map(c => c.text); }
+
+function formatTime(t) {
+  if (!isFinite(t)) t = 0;
+  const m = Math.floor(t / 60), s = Math.floor(t % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+/* ===== end core ===== */
+
+if (typeof document !== "undefined") {
+  const $ = id => document.getElementById(id);
+  const state = { media: null, loudness: null, windowSeconds: 0.05, spectrumImage: null, cues: [] };
+
+  function fitCanvas(canvas) {
+    const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr);
+    return canvas.getContext("2d");
+  }
+
+  function drawSeekbar() {
+    const canvas = $("seekbar"), ctx = fitCanvas(canvas), w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    const L = state.loudness, media = state.media;
+    if (L && L.length) {
+      const floor = -60;
+      ctx.fillStyle = getComputedStyle(document.body).getPropertyValue("--wave");
+      for (let x = 0; x < w; x++) {
+        const from = Math.floor(x / w * L.length), to = Math.max(from + 1, Math.floor((x + 1) / w * L.length));
+        let peak = -Infinity;
+        for (let i = from; i < to; i++) peak = Math.max(peak, L[i]);
+        const level = Math.max(0, Math.min(1, (peak - floor) / -floor));
+        const bar = level * h;
+        ctx.fillRect(x, (h - bar) / 2, 1, Math.max(1, bar));
+      }
+    }
+    if (media && media.duration) {
+      const x = media.currentTime / media.duration * w;
+      ctx.fillStyle = "rgba(255,179,71,.18)"; ctx.fillRect(0, 0, x, h);
+      ctx.fillStyle = getComputedStyle(document.body).getPropertyValue("--accent"); ctx.fillRect(x - 1, 0, 2, h);
+    }
+  }
+
+  function drawSpectrum() {
+    const canvas = $("spectrum"), ctx = fitCanvas(canvas), w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    if (state.spectrumImage) ctx.drawImage(state.spectrumImage, 0, 0, w, h);
+    const media = state.media;
+    if (media && media.duration) {
+      const x = media.currentTime / media.duration * w;
+      ctx.fillStyle = "#fff"; ctx.fillRect(x - 1, 0, 2, h);
+    }
+  }
+
+  function buildSpectrumImage(samples, sampleRate) {
+    const nyquist = sampleRate / 2;
+    const columns = 1200, bins = 256, cols = spectrogramColumns(samples, columns);
+    const img = document.createElement("canvas"); img.width = columns; img.height = bins;
+    const ctx = img.getContext("2d"), data = ctx.createImageData(columns, bins);
+    let top = -Infinity;
+    for (const col of cols) for (const v of col) top = Math.max(top, v);
+    for (let x = 0; x < columns; x++) {
+      const col = cols[x];
+      for (let y = 0; y < bins; y++) {
+        // log-frequency axis from 30 Hz to the top, so speech and low tones are visible
+        const fraction = Math.pow(nyquist / 30, y / (bins - 1)) * 30 / nyquist;
+        const v = col[Math.min(col.length - 1, Math.round(fraction * (col.length - 1)))];
+        const level = Math.max(0, Math.min(1, (v - (top - 80)) / 80));
+        const p = ((bins - 1 - y) * columns + x) * 4;
+        data.data[p] = 255 * Math.min(1, level * 1.6);
+        data.data[p + 1] = 255 * Math.max(0, level * 1.4 - 0.4);
+        data.data[p + 2] = 255 * Math.min(1, 0.3 + level * 0.5) * level;
+        data.data[p + 3] = 255;
+      }
+    }
+    ctx.putImageData(data, 0, 0);
+    return img;
+  }
+
+  async function analyse(file) {
+    $("status").textContent = "Reading the sound…";
+    try {
+      const buffer = await file.arrayBuffer();
+      const audio = new (window.AudioContext || window.webkitAudioContext)();
+      const decoded = await audio.decodeAudioData(buffer);
+      const samples = decoded.getChannelData(0);
+      state.loudness = loudnessDb(samples, decoded.sampleRate, state.windowSeconds);
+      drawSeekbar();
+      $("status").textContent = "Drawing the spectrogram…";
+      await new Promise(r => setTimeout(r, 30));
+      state.spectrumImage = buildSpectrumImage(samples, decoded.sampleRate);
+      drawSpectrum();
+      $("status").textContent = `${file.name} — ${formatTime(decoded.duration)}`;
+      audio.close && audio.close();
+    } catch (error) {
+      $("status").textContent = "Could not decode the sound in this browser: " + error.message;
+    }
+  }
+
+  $("mediaInput").addEventListener("change", e => {
+    const file = e.target.files[0]; if (!file) return;
+    if (state.media) state.media.remove();
+    const media = document.createElement(file.type.startsWith("audio") ? "audio" : "video");
+    media.src = URL.createObjectURL(file); media.controls = false; media.playsInline = true;
+    $("stage").prepend(media); state.media = media;
+    media.addEventListener("timeupdate", tick);
+    media.addEventListener("loadedmetadata", tick);
+    analyse(file);
+  });
+
+  $("srtInput").addEventListener("change", async e => {
+    const file = e.target.files[0]; if (!file) return;
+    state.cues = parseSrt(await file.text()); tick();
+  });
+
+  function seekFromEvent(e) {
+    const media = state.media; if (!media || !media.duration) return;
+    const r = $("seekbar").getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    media.currentTime = x * media.duration; tick();
+  }
+  let dragging = false;
+  $("seekbar").addEventListener("pointerdown", e => { dragging = true; $("seekbar").setPointerCapture(e.pointerId); seekFromEvent(e); });
+  $("seekbar").addEventListener("pointermove", e => { if (dragging) seekFromEvent(e); });
+  $("seekbar").addEventListener("pointerup", () => { dragging = false; });
+  $("spectrum").addEventListener("pointerdown", e => {
+    const media = state.media; if (!media || !media.duration) return;
+    const r = $("spectrum").getBoundingClientRect();
+    media.currentTime = (e.clientX - r.left) / r.width * media.duration; tick();
+  });
+
+  $("play").onclick = () => { const m = state.media; if (m) m.paused ? m.play() : m.pause(); };
+  $("back").onclick = () => { const m = state.media; if (m) { m.currentTime = Math.max(0, m.currentTime - 5); tick(); } };
+  $("forward").onclick = () => { const m = state.media; if (m) { m.currentTime = Math.min(m.duration, m.currentTime + 5); tick(); } };
+
+  function tick() {
+    const m = state.media;
+    if (m) $("time").textContent = `${formatTime(m.currentTime)} / ${formatTime(m.duration)}`;
+    const lines = m ? activeCues(state.cues, m.currentTime) : [];
+    $("subtitle").innerHTML = lines.length ? `<span></span>` : "";
+    if (lines.length) $("subtitle").firstChild.textContent = lines.join("\n");
+    drawSeekbar(); drawSpectrum();
+  }
+  (function loop() { if (state.media && !state.media.paused) tick(); requestAnimationFrame(loop); })();
+  window.addEventListener("resize", tick);
+  tick();
+}
+
+if (typeof module !== "undefined") module.exports = { loudnessDb, fftMagnitude, spectrogramColumns, parseSrt, activeCues, formatTime };
+</script>
+</body>
+</html>

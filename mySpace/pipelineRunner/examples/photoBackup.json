@@ -1,0 +1,13 @@
+{
+  "name": "photoBackup",
+  "description": "every new photo is backed up when on internet (into a folder a cloud app syncs, e.g. rclone or Autosync for Google Drive)",
+  "nodes": [
+    {"id": "camera", "type": "newFile", "settings": {"folder": "~/storage/dcim/Camera", "pattern": "*.jpg"}},
+    {"id": "online", "type": "whenOnline"},
+    {"id": "backup", "type": "copyTo", "settings": {"folder": "~/storage/shared/mySpaceBackup/photos"}}
+  ],
+  "links": [
+    {"from": "camera", "to": "online"},
+    {"from": "online", "to": "backup"}
+  ]
+}

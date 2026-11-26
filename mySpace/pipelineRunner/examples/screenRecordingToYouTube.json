@@ -1,0 +1,15 @@
+{
+  "name": "screenRecordingToYouTube",
+  "description": "every new screen recording, minus the last 10 seconds, goes to my YouTube channel when there is internet",
+  "nodes": [
+    {"id": "recordings", "type": "newFile", "settings": {"folder": "~/storage/dcim/Screen recordings", "pattern": "*.mp4"}},
+    {"id": "trim", "type": "trimEnd", "settings": {"seconds": 10}},
+    {"id": "online", "type": "whenOnline"},
+    {"id": "youtube", "type": "outbox", "settings": {"destination": "youtube", "settings": {"privacy": "unlisted", "playlist": "my space"}}}
+  ],
+  "links": [
+    {"from": "recordings", "to": "trim"},
+    {"from": "trim", "to": "online"},
+    {"from": "online", "to": "youtube"}
+  ]
+}

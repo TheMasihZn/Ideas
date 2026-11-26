@@ -1,0 +1,33 @@
+name: timestamp
+# Every change to plan/ gets an independent, third-party RFC 3161 timestamp
+# (freetsa.org): proof that these exact bytes existed at that moment.
+on:
+  push:
+    paths: ["plan/**.md"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  stamp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hash the plan files and request a timestamp
+        run: |
+          stamp=$(date -u +%Y%m%dT%H%M%SZ)
+          dir=plan/timestamps/$stamp
+          mkdir -p "$dir"
+          sha256sum plan/*.md > "$dir/hashes.txt"
+          openssl ts -query -data "$dir/hashes.txt" -no_nonce -sha512 -cert -out "$dir/hashes.tsq"
+          curl -sSf -H "Content-Type: application/timestamp-query" --data-binary "@$dir/hashes.tsq" https://freetsa.org/tsr -o "$dir/hashes.tsr"
+          curl -sSf https://freetsa.org/files/cacert.pem -o "$dir/cacert.pem"
+          curl -sSf https://freetsa.org/files/tsa.crt -o "$dir/tsa.crt"
+          openssl ts -verify -in "$dir/hashes.tsr" -queryfile "$dir/hashes.tsq" -CAfile "$dir/cacert.pem" -untrusted "$dir/tsa.crt"
+          openssl ts -reply -in "$dir/hashes.tsr" -text > "$dir/reply.txt"
+      - name: Commit the timestamp
+        run: |
+          git config user.name "timestamp bot"
+          git config user.email "actions@github.com"
+          git add plan/timestamps
+          git commit -m "Timestamp plan files (RFC 3161, freetsa.org)" || exit 0
+          git push

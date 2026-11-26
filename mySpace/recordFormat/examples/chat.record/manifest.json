@@ -1,0 +1,12 @@
+{
+  "kind": "record",
+  "formula": "Φ_n = Φ_(n−1) + ∂Φ_n",
+  "screen": {
+    "width": 1080,
+    "height": 2340
+  },
+  "source": "uiautomator dumps",
+  "frames": 6,
+  "durationSeconds": 7.0,
+  "skippedUnchanged": 2
+}

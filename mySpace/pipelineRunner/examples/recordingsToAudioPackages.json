@@ -1,0 +1,13 @@
+{
+  "name": "recordingsToAudioPackages",
+  "description": "every new screen recording gets its loudness track, spectrogram and subtitles, only while charging",
+  "nodes": [
+    {"id": "recordings", "type": "newFile", "settings": {"folder": "~/storage/dcim/Screen recordings", "pattern": "*.mp4"}},
+    {"id": "charging", "type": "whenCharging"},
+    {"id": "package", "type": "audioPackage", "settings": {"speaker": "masih"}}
+  ],
+  "links": [
+    {"from": "recordings", "to": "charging"},
+    {"from": "charging", "to": "package"}
+  ]
+}
