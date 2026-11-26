@@ -76,6 +76,16 @@ A Python module: feed it (eye positions, head pose, screen point) pairs from
 MediaPipe, it maps gaze to screen pixels, falls back to one eye, and keeps
 refining from taps. Used next in `TheMasihZn/GazeScreen`.
 
+### `mySpace/procRandom` — random numbers from /proc
+
+TypeScript app: reads the kernel's virtual files (`/proc/diskstats`, `/proc/stat`, `/sys` battery and temperatures…) frame by frame and turns their differences into random numbers. See [`mySpace/procRandom/README.md`](mySpace/procRandom/README.md).
+
+```
+pkg install nodejs
+cd mySpace/procRandom && npm install && npm run build
+node dist/src/cli.js --watch
+```
+
 ### Tests
 
 ```

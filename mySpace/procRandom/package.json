@@ -1,0 +1,17 @@
+{
+  "name": "proc-random",
+  "version": "0.1.0",
+  "description": "Random numbers from how the system's virtual files (/proc, /sys) change, frame by frame",
+  "type": "module",
+  "bin": { "procRandom": "dist/src/cli.js" },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/src/cli.js",
+    "test": "tsc && node --test dist/test/procRandom.test.js"
+  },
+  "engines": { "node": ">=18" },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}
